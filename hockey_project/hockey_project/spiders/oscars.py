@@ -1,4 +1,3 @@
-from datetime import datetime, timezone
 from urllib.parse import urlencode
 
 import scrapy
@@ -39,8 +38,6 @@ class OscarsSpider(scrapy.Spider):
             item["awards"] = film.get("awards")
             item["nominations"] = film.get("nominations")
             item["best_picture"] = film.get("best_picture", False)
-            item["source_url"] = response.url
-            item["scraped_at"] = datetime.now(timezone.utc).isoformat()
             yield item
 
     @staticmethod
