@@ -1,48 +1,77 @@
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+
 import scrapy
 
-from hockey_project.items import HockeyProjectItem
+from hockey_project.items import HockeyStandingItem
 
 
 class HockeySpider(scrapy.Spider):
     name = "hockey"
+    allowed_domains = ["www.scrapethissite.com"]
     base_url = "https://www.scrapethissite.com/pages/forms/"
-    seasons = range(1990, 2012)
-    pages = range(1, 7)
+
+    def __init__(self, team=None, season=None, per_page=100, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.team_query = team
+        self.season = self.parse_optional_int(season, "season")
+        self.per_page = self.parse_optional_int(per_page, "per_page") or 100
 
     async def start(self):
-        for request in self.build_season_requests():
-            yield request
+        yield self.build_initial_request()
 
     def start_requests(self):
-        yield from self.build_season_requests()
+        yield self.build_initial_request()
 
-    def build_season_requests(self):
-        for season in self.seasons:
-            for page in self.pages:
-                yield scrapy.FormRequest(
-                    url=f"{self.base_url}?page_num={page}&per_page=100",
-                    method="POST",
-                    formdata={"season": str(season)},
-                    callback=self.parse,
-                    meta={"season": str(season)},
-                    dont_filter=True,
-                )
+    def build_initial_request(self):
+        params = {"page_num": "1", "per_page": str(self.per_page)}
+        if self.team_query:
+            params["q"] = self.team_query
+
+        return scrapy.Request(
+            url=f"{self.base_url}?{urlencode(params)}",
+            callback=self.parse,
+        )
 
     def parse(self, response):
-        expected_season = response.meta.get("season")
         for row in response.css("tr.team"):
-            year = row.css("td.year::text").get("").strip()
-            if expected_season and year != expected_season:
+            year = self.clean(row.css("td.year::text").get())
+            if self.season is not None and int(year) != self.season:
                 continue
 
-            item = HockeyProjectItem()
-            item["team"] = row.css("td.name::text").get("").strip()
+            item = HockeyStandingItem()
+            item["team"] = self.clean(row.css("td.name::text").get())
             item["year"] = year
-            item["wins"] = row.css("td.wins::text").get("").strip()
-            item["losses"] = row.css("td.losses::text").get("").strip()
-            item["ot_losses"] = row.css("td.ot-losses::text").get("").strip()
-            item["win_pct"] = row.css("td.pct::text").get("").strip()
-            item["gf"] = row.css("td.gf::text").get("").strip()
-            item["ga"] = row.css("td.ga::text").get("").strip()
-            item["diff"] = row.css("td.diff::text").get("").strip()
+            item["wins"] = self.clean(row.css("td.wins::text").get())
+            item["losses"] = self.clean(row.css("td.losses::text").get())
+            item["ot_losses"] = self.clean(row.css("td.ot-losses::text").get())
+            item["win_pct"] = self.clean(row.css("td.pct::text").get())
+            item["goals_for"] = self.clean(row.css("td.gf::text").get())
+            item["goals_against"] = self.clean(row.css("td.ga::text").get())
+            item["goal_diff"] = self.clean(row.css("td.diff::text").get())
+            item["source_url"] = response.url
+            item["scraped_at"] = datetime.now(timezone.utc).isoformat()
             yield item
+
+        yield from self.follow_numeric_pagination(response)
+
+    def follow_numeric_pagination(self, response):
+        for link in response.css("ul.pagination a"):
+            label = self.clean(" ".join(link.css("::text").getall()))
+            href = link.attrib.get("href")
+            if not href or not label.isdigit():
+                continue
+            yield response.follow(href, callback=self.parse)
+
+    @staticmethod
+    def clean(value):
+        return " ".join((value or "").split())
+
+    @staticmethod
+    def parse_optional_int(value, arg_name):
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except ValueError as exc:
+            raise ValueError(f"{arg_name} must be an integer, got {value!r}") from exc
